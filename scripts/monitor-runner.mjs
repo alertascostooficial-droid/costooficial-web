@@ -61,21 +61,26 @@ function normalizeCatalog(rawCatalog) {
 }
 
 async function fetchCreatorsOAuthToken() {
-  if (!ACCESS_KEY || !SECRET_KEY) {
+  const clientId = ACCESS_KEY.trim();
+  const clientSecret = SECRET_KEY.trim();
+
+  if (!clientId || !clientSecret) {
     return { ok: false, reason: "MISSING_CREDENTIALS", token: null };
   }
 
+  const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
   const body = new URLSearchParams({
     grant_type: "client_credentials",
-    client_id: ACCESS_KEY,
-    client_secret: SECRET_KEY,
     scope: "creatorsapi/default",
   });
 
   try {
     const res = await fetch(OAUTH_TOKEN_URL, {
       method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Authorization: `Basic ${basicAuth}`,
+      },
       body,
     });
 
@@ -238,7 +243,7 @@ async function main() {
 
   const oauth = await fetchCreatorsOAuthToken();
   console.log(`[oauth] Estado: ${oauth.reason}`);
-if (!oauth.ok && oauth.detail) console.log(`[oauth] Detalle: ${oauth.detail}`);
+  if (!oauth.ok && oauth.detail) console.log(`[oauth] Detalle: ${oauth.detail}`);
 
   const { offersByAsin, apiStatus } = await fetchCreatorsOffers(
     catalog.map((c) => c.asin),
