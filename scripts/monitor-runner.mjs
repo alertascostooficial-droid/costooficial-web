@@ -204,4 +204,133 @@ async function fetchCreatorsOffers(asins, accessToken) {
     }
   }
 
-  return { offersByAsin, apiStatus
+  return { offersByAsin, apiStatus };
+}
+
+function tryLoadLegacyFilter() {
+  if (!fs.existsSync(LEGACY_FILTER_PATH)) return null;
+  try {
+    const mod = require(LEGACY_FILTER_PATH);
+    if (typeof mod === "function") return mod;
+    if (typeof mod?.evaluateDrop === "function") return mod.evaluateDrop;
+    if (typeof mod?.filterCooldown === "function") return mod.filterCooldown;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function evaluateDropFallback(item, prevState, nowMs) {
+  const cooldownMs = (item.cooldown_min || 60) * 60 * 1000;
+  const lastAlertMs = prevState?.last_alert_at ? Date.parse(prevState.last_alert_at) : 0;
+  const inCooldown = lastAlertMs > 0 && nowMs - lastAlertMs < cooldownMs;
+
+  const hasPrice = typeof item.price_mxn === "number" && item.price_mxn > 0;
+  const withinMsrp = !item.msrp_mxn || (hasPrice && item.price_mxn <= item.msrp_mxn);
+  const eligible = Boolean(hasPrice && item.sold_by_amazon && withinMsrp && !inCooldown);
+
+  return {
+    eligible,
+    reason: !hasPrice
+      ? "NO_PRICE"
+      : !item.sold_by_amazon
+        ? "NOT_SOLD_BY_AMAZON"
+        : !withinMsrp
+          ? "ABOVE_MSRP"
+          : inCooldown
+            ? "IN_COOLDOWN"
+            : "ALERT_READY",
+  };
+}
+
+async function main() {
+  const now = new Date();
+  const nowMs = now.getTime();
+
+  const catalog = normalizeCatalog(readJsonSafe(ASINS_PATH, []));
+  const prevState = readJsonSafe(STATE_PATH, { items: {} });
+  const stateItems = prevState?.items && typeof prevState.items === "object" ? prevState.items : {};
+
+  console.log(`[runner] ASINs cargados: ${catalog.length} | Tag: ${PARTNER_TAG}`);
+
+  const oauth = await fetchCreatorsOAuthToken();
+  console.log(`[oauth] Estado: ${oauth.reason}`);
+  if (!oauth.ok && oauth.detail) console.log(`[oauth] Detalle: ${oauth.detail}`);
+
+  const { offersByAsin, apiStatus } = await fetchCreatorsOffers(
+    catalog.map((c) => c.asin),
+    oauth.token
+  );
+  console.log(`[creators-api] Estado: ${apiStatus} | Ofertas recibidas: ${offersByAsin.size}`);
+
+  const legacyFilter = tryLoadLegacyFilter();
+  const merged = [];
+  const alertsReady = [];
+  const nextStateItems = { ...stateItems };
+
+  for (const baseItem of catalog) {
+    const offer = offersByAsin.get(baseItem.asin) || {
+      price_mxn: null,
+      merchant: null,
+      sold_by_amazon: false,
+      availability: null,
+      affiliate_url: `https://${MARKETPLACE}/dp/${baseItem.asin}?tag=${encodeURIComponent(PARTNER_TAG)}`,
+    };
+
+    const prevItemState = stateItems[baseItem.asin] || {};
+    const combined = {
+      ...baseItem,
+      ...offer,
+      last_checked_at: now.toISOString(),
+    };
+
+    let decision;
+    if (legacyFilter) {
+      try {
+        decision = legacyFilter(combined, prevItemState, nowMs);
+      } catch {
+        decision = evaluateDropFallback(combined, prevItemState, nowMs);
+      }
+    } else {
+      decision = evaluateDropFallback(combined, prevItemState, nowMs);
+    }
+
+    const eligible = Boolean(decision?.eligible);
+    const reason = decision?.reason || (eligible ? "ALERT_READY" : "FILTERED");
+
+    nextStateItems[baseItem.asin] = {
+      last_price_mxn: combined.price_mxn ?? prevItemState.last_price_mxn ?? null,
+      last_checked_at: now.toISOString(),
+      last_alert_at: eligible ? now.toISOString() : prevItemState.last_alert_at || null,
+    };
+
+    const row = { ...combined, eligible, reason };
+    merged.push(row);
+    if (eligible) alertsReady.push(row);
+  }
+
+  fs.writeFileSync(
+    STATE_PATH,
+    JSON.stringify({ updated_at: now.toISOString(), items: nextStateItems }, null, 2) + "\n"
+  );
+
+  const output = {
+    updated_at: now.toISOString(),
+    marketplace: MARKETPLACE,
+    partner_tag: PARTNER_TAG,
+    oauth_status: oauth.reason,
+    api_status: apiStatus,
+    total_asins: catalog.length,
+    alerts_ready_count: alertsReady.length,
+    alerts_ready: alertsReady,
+    items: merged,
+  };
+
+  fs.writeFileSync(OUTPUT_PATH, JSON.stringify(output, null, 2) + "\n");
+  console.log(`[runner] Listo. Alertas elegibles: ${alertsReady.length}`);
+}
+
+main().catch((err) => {
+  console.error(`[fatal] ${err.message}`);
+  process.exit(1);
+});
