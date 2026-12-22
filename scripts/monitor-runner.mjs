@@ -20,7 +20,7 @@ const OAUTH_TOKEN_URL = (
 ).trim();
 const OAUTH_SCOPE = (process.env.CREATORS_OAUTH_SCOPE || "").trim();
 const CREATORS_API_URL = (
-  process.env.CREATORS_API_URL || "https://creatorsapi.amazon/catalog/v1/items"
+  process.env.CREATORS_API_URL || "https://creatorsapi.amazon/catalog/v1/getItems"
 ).trim();
 const MARKETPLACE = (process.env.AMAZON_MARKETPLACE || "www.amazon.com.mx").trim();
 
@@ -130,6 +130,46 @@ function chunkArray(arr, size) {
   return chunks;
 }
 
+function extractOfferFromItem(item, asin) {
+  const listings =
+    item?.offersV2?.listings ||
+    item?.OffersV2?.Listings ||
+    item?.Offers?.Listings ||
+    [];
+  const listing = listings[0] || null;
+
+  const priceAmount =
+    listing?.price?.money?.amount ??
+    listing?.price?.amount ??
+    listing?.Price?.Amount ??
+    listing?.Price?.Savings?.Amount ??
+    null;
+
+  const merchant =
+    listing?.merchantInfo?.name ??
+    listing?.MerchantInfo?.Name ??
+    null;
+
+  const soldByAmazon =
+    typeof merchant === "string" && merchant.toLowerCase().includes("amazon");
+
+  const availability =
+    listing?.availability?.message ??
+    listing?.availability?.maxOrderQuantity ??
+    listing?.Availability?.Message ??
+    null;
+
+  return {
+    price_mxn: typeof priceAmount === "number" ? priceAmount : null,
+    merchant,
+    sold_by_amazon: soldByAmazon,
+    availability,
+    affiliate_url:
+      item?.detailPageURL ||
+      `https://${MARKETPLACE}/dp/${asin}?tag=${encodeURIComponent(PARTNER_TAG)}`,
+  };
+}
+
 async function fetchCreatorsOffers(asins, accessToken) {
   const offersByAsin = new Map();
   let apiStatus = "SKIPPED";
@@ -150,11 +190,14 @@ async function fetchCreatorsOffers(asins, accessToken) {
         },
         body: JSON.stringify({
           partnerTag: PARTNER_TAG,
+          marketplace: MARKETPLACE,
+          itemIdType: "ASIN",
           itemIds: batch,
           resources: [
-            "Offers.Listings.Price",
-            "Offers.Listings.MerchantInfo",
-            "Offers.Listings.Availability.Message",
+            "offersV2.listings.price",
+            "offersV2.listings.merchantInfo",
+            "offersV2.listings.availability",
+            "itemInfo.title",
           ],
         }),
       });
@@ -174,28 +217,22 @@ async function fetchCreatorsOffers(asins, accessToken) {
 
       apiStatus = "OK";
       const json = JSON.parse(rawText);
-      const items = json?.ItemsResult?.Items || json?.items || [];
+      const items =
+        json?.itemResults?.items ||
+        json?.ItemsResult?.Items ||
+        json?.items ||
+        [];
+
+      if (Array.isArray(json?.errors) && json.errors.length > 0) {
+        console.warn(
+          `[creators-api] Errores parciales: ${JSON.stringify(json.errors).slice(0, 250)}`
+        );
+      }
 
       for (const item of items) {
-        const asin = String(item?.ASIN || item?.asin || "").toUpperCase();
-        const listing = item?.Offers?.Listings?.[0];
-        const priceAmount =
-          listing?.Price?.Amount ??
-          listing?.Price?.Savings?.Amount ??
-          null;
-        const merchant = listing?.MerchantInfo?.Name || null;
-        const soldByAmazon =
-          typeof merchant === "string" && merchant.toLowerCase().includes("amazon");
-        const availability = listing?.Availability?.Message || null;
-
+        const asin = String(item?.asin || item?.ASIN || "").toUpperCase();
         if (asin) {
-          offersByAsin.set(asin, {
-            price_mxn: typeof priceAmount === "number" ? priceAmount : null,
-            merchant,
-            sold_by_amazon: soldByAmazon,
-            availability,
-            affiliate_url: `https://${MARKETPLACE}/dp/${asin}?tag=${encodeURIComponent(PARTNER_TAG)}`,
-          });
+          offersByAsin.set(asin, extractOfferFromItem(item, asin));
         }
       }
     } catch (err) {
