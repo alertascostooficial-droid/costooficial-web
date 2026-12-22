@@ -238,6 +238,7 @@ async function main() {
 
   const oauth = await fetchCreatorsOAuthToken();
   console.log(`[oauth] Estado: ${oauth.reason}`);
+if (!oauth.ok && oauth.detail) console.log(`[oauth] Detalle: ${oauth.detail}`);
 
   const { offersByAsin, apiStatus } = await fetchCreatorsOffers(
     catalog.map((c) => c.asin),
