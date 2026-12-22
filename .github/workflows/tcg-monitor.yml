@@ -21,10 +21,27 @@ jobs:
           node-version: "22"
 
       - name: Check catalog and script syntax
+        run: |
+          node -e "const fs = require('fs'); const data = JSON.parse(fs.readFileSync('./data/asins.json', 'utf8')); const count = Array.isArray(data) ? data.length : (data.items?.length ?? 0); console.log('ASINs:', count);"
+          node --check scripts/n8n-filtro-cooldown.js
+          node --check scripts/monitor-runner.mjs
+
+      - name: Run TCG monitor
         env:
           AMAZON_PARTNER_TAG: ${{ secrets.AMAZON_PARTNER_TAG }}
           PAAPI_ACCESS_KEY: ${{ secrets.PAAPI_ACCESS_KEY }}
           PAAPI_SECRET_KEY: ${{ secrets.PAAPI_SECRET_KEY }}
+          AMAZON_MARKETPLACE: "www.amazon.com.mx"
+        run: node scripts/monitor-runner.mjs
+
+      - name: Commit updated drop state
         run: |
-          node -e "const asins = require('./data/asins.json'); console.log('ASINs:', asins.length);"
-          node --check scripts/n8n-filtro-cooldown.js
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A data/drops-state.json data/drops-status.json 2>/dev/null || true
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update TCG drops state [skip ci]"
+            git push
+          else
+            echo "Sin cambios en estado de drops."
+          fi
