@@ -31,7 +31,7 @@ function readJsonSafe(filePath, fallback) {
     if (!raw) return fallback;
     return JSON.parse(raw);
   } catch (err) {
-    console.warn(`[warn] No se pudo leer ${filePath}: ${err.message}`);
+    console.warn(`[warn] No se pudo leer ${filePath}:${err.message}`);
     return fallback;
   }
 }
@@ -72,13 +72,8 @@ async function fetchCreatorsOAuthToken() {
   const isCognito = OAUTH_TOKEN_URL.includes("amazoncognito.com");
   const params = {
     grant_type: "client_credentials",
+    scope: OAUTH_SCOPE || (isCognito ? "creatorsapi/default" : "creatorsapi::default"),
   };
-
-  if (OAUTH_SCOPE) {
-    params.scope = OAUTH_SCOPE;
-  } else if (isCognito) {
-    params.scope = "creatorsapi/default";
-  }
 
   const headers = {
     "Content-Type": "application/x-www-form-urlencoded",
@@ -86,26 +81,7 @@ async function fetchCreatorsOAuthToken() {
 
   if (isCognito) {
     const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
-    headers.Authorization = `Basic ${basicAuth}`;
-  } else {
-    params.client_id = clientId;
-    params.client_secret = clientSecret;
-  }
-
-  const body = new URLSearchParams(params);
-
-  try {
-    const res = await fetch(OAUTH_TOKEN_URL, {
-      method: "POST",
-      headers,
-      body,
-    });
-
-    const text = await res.text();
-    if (!res.ok) {
-      return {
-        ok: false,
-        reason: `OAUTH_HTTP_${res.status}`,
+    headers.Authorization = `Basic ${basicAuth}`; } else { params.client_id = clientId; params.client_secret = clientSecret; }  const body = new URLSearchParams(params);  try { const res = await fetch(OAUTH_TOKEN_URL, { method: "POST", headers, body, });  const text = await res.text(); if (!res.ok) { return { ok: false, reason: `OAUTH_HTTP_${res.status}`,
         detail: text.slice(0, 300),
         token: null,
       };
@@ -150,56 +126,8 @@ async function fetchCreatorsOffers(asins, accessToken) {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${accessToken}`,
-          "x-marketplace": MARKETPLACE,
-        },
-        body: JSON.stringify({
-          partnerTag: PARTNER_TAG,
-          itemIds: batch,
-          resources: [
-            "Offers.Listings.Price",
-            "Offers.Listings.MerchantInfo",
-            "Offers.Listings.Availability.Message",
-          ],
-        }),
-      });
-
-      const rawText = await res.text();
-      if (!res.ok) {
-        const isEligibility =
-          rawText.includes("AssociateNotEligible") ||
-          rawText.includes("AccessDenied") ||
-          res.status === 401 ||
-          res.status === 403;
-
-        apiStatus = isEligibility ? "PENDING_ELIGIBILITY" : `HTTP_${res.status}`;
-        console.warn(`[creators-api] Lote falló (${res.status}): ${rawText.slice(0, 250)}`);
-        continue;
-      }
-
-      apiStatus = "OK";
-      const json = JSON.parse(rawText);
-      const items = json?.ItemsResult?.Items || json?.items || [];
-
-      for (const item of items) {
-        const asin = String(item?.ASIN || item?.asin || "").toUpperCase();
-        const listing = item?.Offers?.Listings?.[0];
-        const priceAmount =
-          listing?.Price?.Amount ??
-          listing?.Price?.Savings?.Amount ??
-          null;
-        const merchant = listing?.MerchantInfo?.Name || null;
-        const soldByAmazon =
-          typeof merchant === "string" && merchant.toLowerCase().includes("amazon");
-        const availability = listing?.Availability?.Message || null;
-
-        if (asin) {
-          offersByAsin.set(asin, {
-            price_mxn: typeof priceAmount === "number" ? priceAmount : null,
-            merchant,
-            sold_by_amazon: soldByAmazon,
-            availability,
-            affiliate_url: `https://${MARKETPLACE}/dp/${asin}?tag=${encodeURIComponent(PARTNER_TAG)}`,
+          Authorization: `Bearer ${accessToken}`, "x-marketplace": MARKETPLACE, }, body: JSON.stringify({ partnerTag: PARTNER_TAG, itemIds: batch, resources: [ "Offers.Listings.Price", "Offers.Listings.MerchantInfo", "Offers.Listings.Availability.Message", ], }), });  const rawText = await res.text(); if (!res.ok) { const isEligibility = rawText.includes("AssociateNotEligible") \vert{}\vert{} rawText.includes("AccessDenied") \vert{}\vert{} res.status === 401 \vert{}\vert{} res.status === 403;  apiStatus = isEligibility ? "PENDING_ELIGIBILITY" : `HTTP_${res.status}`;
+        console.warn(`[creators-api] Lote falló (${res.status}): ${rawText.slice(0, 250)}`); continue; }  apiStatus = "OK"; const json = JSON.parse(rawText); const items = json?.ItemsResult?.Items \vert{}\vert{} json?.items \vert{}\vert{} [];  for (const item of items) { const asin = String(item?.ASIN \vert{}\vert{} item?.asin \vert{}\vert{} "").toUpperCase(); const listing = item?.Offers?.Listings?.[0]; const priceAmount = listing?.Price?.Amount ?? listing?.Price?.Savings?.Amount ?? null; const merchant = listing?.MerchantInfo?.Name \vert{}\vert{} null; const soldByAmazon = typeof merchant === "string" && merchant.toLowerCase().includes("amazon"); const availability = listing?.Availability?.Message \vert{}\vert{} null;  if (asin) { offersByAsin.set(asin, { price_mxn: typeof priceAmount === "number" ? priceAmount : null, merchant, sold_by_amazon: soldByAmazon, availability, affiliate_url: `https://${MARKETPLACE}/dp/${asin}?tag=${encodeURIComponent(PARTNER_TAG)}`,
           });
         }
       }
@@ -256,17 +184,16 @@ async function main() {
   const prevState = readJsonSafe(STATE_PATH, { items: {} });
   const stateItems = prevState?.items && typeof prevState.items === "object" ? prevState.items : {};
 
-  console.log(`[runner] ASINs cargados: ${catalog.length} | Tag: ${PARTNER_TAG}`);
+  console.log(`[runner] ASINs cargados: ${catalog.length} \vert{} Tag:${PARTNER_TAG}`);
 
   const oauth = await fetchCreatorsOAuthToken();
-  console.log(`[oauth] Estado: ${oauth.reason}`);
-  if (!oauth.ok && oauth.detail) console.log(`[oauth] Detalle: ${oauth.detail}`);
+  console.log(`[oauth] Estado: ${oauth.reason}`); if (!oauth.ok && oauth.detail) console.log(`[oauth] Detalle: ${oauth.detail}`);
 
   const { offersByAsin, apiStatus } = await fetchCreatorsOffers(
     catalog.map((c) => c.asin),
     oauth.token
   );
-  console.log(`[creators-api] Estado: ${apiStatus} | Ofertas recibidas: ${offersByAsin.size}`);
+  console.log(`[creators-api] Estado: ${apiStatus} \vert{} Ofertas recibidas:${offersByAsin.size}`);
 
   const legacyFilter = tryLoadLegacyFilter();
   const merged = [];
@@ -279,63 +206,4 @@ async function main() {
       merchant: null,
       sold_by_amazon: false,
       availability: null,
-      affiliate_url: `https://${MARKETPLACE}/dp/${baseItem.asin}?tag=${encodeURIComponent(PARTNER_TAG)}`,
-    };
-
-    const prevItemState = stateItems[baseItem.asin] || {};
-    const combined = {
-      ...baseItem,
-      ...offer,
-      last_checked_at: now.toISOString(),
-    };
-
-    let decision;
-    if (legacyFilter) {
-      try {
-        decision = legacyFilter(combined, prevItemState, nowMs);
-      } catch {
-        decision = evaluateDropFallback(combined, prevItemState, nowMs);
-      }
-    } else {
-      decision = evaluateDropFallback(combined, prevItemState, nowMs);
-    }
-
-    const eligible = Boolean(decision?.eligible);
-    const reason = decision?.reason || (eligible ? "ALERT_READY" : "FILTERED");
-
-    nextStateItems[baseItem.asin] = {
-      last_price_mxn: combined.price_mxn ?? prevItemState.last_price_mxn ?? null,
-      last_checked_at: now.toISOString(),
-      last_alert_at: eligible ? now.toISOString() : prevItemState.last_alert_at || null,
-    };
-
-    const row = { ...combined, eligible, reason };
-    merged.push(row);
-    if (eligible) alertsReady.push(row);
-  }
-
-  fs.writeFileSync(
-    STATE_PATH,
-    JSON.stringify({ updated_at: now.toISOString(), items: nextStateItems }, null, 2) + "\n"
-  );
-
-  const output = {
-    updated_at: now.toISOString(),
-    marketplace: MARKETPLACE,
-    partner_tag: PARTNER_TAG,
-    oauth_status: oauth.reason,
-    api_status: apiStatus,
-    total_asins: catalog.length,
-    alerts_ready_count: alertsReady.length,
-    alerts_ready: alertsReady,
-    items: merged,
-  };
-
-  fs.writeFileSync(OUTPUT_PATH, JSON.stringify(output, null, 2) + "\n");
-  console.log(`[runner] Listo. Alertas elegibles: ${alertsReady.length}`);
-}
-
-main().catch((err) => {
-  console.error(`[fatal] ${err.message}`);
-  process.exit(1);
-});
+      affiliate_url: `https
