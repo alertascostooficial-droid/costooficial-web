@@ -1,0 +1,1 @@
+const AFFILIATE_TAG = '1591846447-20';
