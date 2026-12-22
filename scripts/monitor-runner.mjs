@@ -10,18 +10,19 @@ const STATE_PATH = path.join(ROOT, "data", "drops-state.json");
 const OUTPUT_PATH = path.join(ROOT, "data", "drops-status.json");
 const LEGACY_FILTER_PATH = path.join(ROOT, "scripts", "n8n-filtro-cooldown.js");
 
-const PARTNER_TAG = process.env.AMAZON_PARTNER_TAG || "1591846447-20";
-const ACCESS_KEY = process.env.PAAPI_ACCESS_KEY || "";
-const SECRET_KEY = process.env.PAAPI_SECRET_KEY || "";
+const PARTNER_TAG = (process.env.AMAZON_PARTNER_TAG || "1591846447-20").trim();
+const ACCESS_KEY = (process.env.PAAPI_ACCESS_KEY || "").trim();
+const SECRET_KEY = (process.env.PAAPI_SECRET_KEY || "").trim();
 
-// Endpoints configurables por env si Amazon ajusta rutas en tu región/versión
-const OAUTH_TOKEN_URL =
-  process.env.CREATORS_OAUTH_URL ||
-  "https://creatorsapi.auth.us-east-1.amazoncognito.com/oauth2/token";
-const CREATORS_API_URL =
-  process.env.CREATORS_API_URL ||
-  "https://creatorsapi.amazon/catalog/v1/items";
-const MARKETPLACE = process.env.AMAZON_MARKETPLACE || "www.amazon.com.mx";
+// Credenciales v3.1 (amzn1.application-oa2-client...) usan Login with Amazon (LwA)
+const OAUTH_TOKEN_URL = (
+  process.env.CREATORS_OAUTH_URL || "https://api.amazon.com/auth/o2/token"
+).trim();
+const OAUTH_SCOPE = (process.env.CREATORS_OAUTH_SCOPE || "").trim();
+const CREATORS_API_URL = (
+  process.env.CREATORS_API_URL || "https://creatorsapi.amazon/catalog/v1/items"
+).trim();
+const MARKETPLACE = (process.env.AMAZON_MARKETPLACE || "www.amazon.com.mx").trim();
 
 function readJsonSafe(filePath, fallback) {
   try {
@@ -68,19 +69,35 @@ async function fetchCreatorsOAuthToken() {
     return { ok: false, reason: "MISSING_CREDENTIALS", token: null };
   }
 
-  const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
-  const body = new URLSearchParams({
+  const isCognito = OAUTH_TOKEN_URL.includes("amazoncognito.com");
+  const params = {
     grant_type: "client_credentials",
-    scope: "creatorsapi/default",
-  });
+  };
+
+  if (OAUTH_SCOPE) {
+    params.scope = OAUTH_SCOPE;
+  } else if (isCognito) {
+    params.scope = "creatorsapi/default";
+  }
+
+  const headers = {
+    "Content-Type": "application/x-www-form-urlencoded",
+  };
+
+  if (isCognito) {
+    const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
+    headers.Authorization = `Basic ${basicAuth}`;
+  } else {
+    params.client_id = clientId;
+    params.client_secret = clientSecret;
+  }
+
+  const body = new URLSearchParams(params);
 
   try {
     const res = await fetch(OAUTH_TOKEN_URL, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Authorization: `Basic ${basicAuth}`,
-      },
+      headers,
       body,
     });
 
