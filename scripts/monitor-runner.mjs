@@ -14,11 +14,11 @@ const PARTNER_TAG = (process.env.AMAZON_PARTNER_TAG || "1591846447-20").trim();
 const ACCESS_KEY = (process.env.PAAPI_ACCESS_KEY || "").trim();
 const SECRET_KEY = (process.env.PAAPI_SECRET_KEY || "").trim();
 
-// Credenciales v3.1 (amzn1.application-oa2-client...) usan Login with Amazon (LwA)
+// Creators API v3.1 (NA - Mexico) segun Using cURL
 const OAUTH_TOKEN_URL = (
   process.env.CREATORS_OAUTH_URL || "https://api.amazon.com/auth/o2/token"
 ).trim();
-const OAUTH_SCOPE = (process.env.CREATORS_OAUTH_SCOPE || "").trim();
+const OAUTH_SCOPE = (process.env.CREATORS_OAUTH_SCOPE || "creatorsapi::default").trim();
 const CREATORS_API_URL = (
   process.env.CREATORS_API_URL || "https://creatorsapi.amazon/catalog/v1/getItems"
 ).trim();
@@ -46,13 +46,14 @@ function normalizeCatalog(rawCatalog) {
   return list
     .map((entry) => {
       if (typeof entry === "string") {
-        return { asin: entry.trim().toUpperCase() };
+        return { asin: entry.trim().toUpperCase(), activo: true };
       }
       const asin = String(entry?.asin || entry?.ASIN || "").trim().toUpperCase();
       if (!asin) return null;
       return {
         ...entry,
         asin,
+        activo: entry?.activo !== false,
         msrp_mxn: Number(entry?.msrp_mxn ?? entry?.msrp ?? 0) || null,
         cooldown_min: Number(entry?.cooldown_min ?? entry?.cooldown ?? 60) || 60,
         umbral_baja_pct: Number(entry?.umbral_baja_pct ?? entry?.discount_pct ?? 0) || 0,
@@ -62,38 +63,22 @@ function normalizeCatalog(rawCatalog) {
 }
 
 async function fetchCreatorsOAuthToken() {
-  const clientId = ACCESS_KEY.trim();
-  const clientSecret = SECRET_KEY.trim();
-
-  if (!clientId || !clientSecret) {
+  if (!ACCESS_KEY || !SECRET_KEY) {
     return { ok: false, reason: "MISSING_CREDENTIALS", token: null };
   }
-
-  const isCognito = OAUTH_TOKEN_URL.includes("amazoncognito.com");
-  const params = {
-    grant_type: "client_credentials",
-    scope: OAUTH_SCOPE || (isCognito ? "creatorsapi/default" : "creatorsapi::default"),
-  };
-
-  const headers = {
-    "Content-Type": "application/x-www-form-urlencoded",
-  };
-
-  if (isCognito) {
-    const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
-    headers.Authorization = `Basic ${basicAuth}`;
-  } else {
-    params.client_id = clientId;
-    params.client_secret = clientSecret;
-  }
-
-  const body = new URLSearchParams(params);
 
   try {
     const res = await fetch(OAUTH_TOKEN_URL, {
       method: "POST",
-      headers,
-      body,
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        grant_type: "client_credentials",
+        client_id: ACCESS_KEY,
+        client_secret: SECRET_KEY,
+        scope: OAUTH_SCOPE,
+      }),
     });
 
     const text = await res.text();
@@ -184,15 +169,15 @@ async function fetchCreatorsOffers(asins, accessToken) {
       const res = await fetch(CREATORS_API_URL, {
         method: "POST",
         headers: {
-          "Content-Type": "application/json",
           Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
           "x-marketplace": MARKETPLACE,
         },
         body: JSON.stringify({
-          partnerTag: PARTNER_TAG,
-          marketplace: MARKETPLACE,
-          itemIdType: "ASIN",
           itemIds: batch,
+          itemIdType: "ASIN",
+          marketplace: MARKETPLACE,
+          partnerTag: PARTNER_TAG,
           resources: [
             "offersV2.listings.price",
             "offersV2.listings.merchantInfo",
@@ -211,13 +196,14 @@ async function fetchCreatorsOffers(asins, accessToken) {
           res.status === 403;
 
         apiStatus = isEligibility ? "PENDING_ELIGIBILITY" : `HTTP_${res.status}`;
-        console.warn(`[creators-api] Lote falló (${res.status}): ${rawText.slice(0, 250)}`);
+        console.warn(`[creators-api] Lote falló (${res.status}): ${rawText.slice(0, 300)}`);
         continue;
       }
 
       apiStatus = "OK";
       const json = JSON.parse(rawText);
       const items =
+        json?.itemsResult?.items ||
         json?.itemResults?.items ||
         json?.ItemsResult?.Items ||
         json?.items ||
@@ -225,7 +211,7 @@ async function fetchCreatorsOffers(asins, accessToken) {
 
       if (Array.isArray(json?.errors) && json.errors.length > 0) {
         console.warn(
-          `[creators-api] Errores parciales: ${JSON.stringify(json.errors).slice(0, 250)}`
+          `[creators-api] Errores parciales: ${JSON.stringify(json.errors).slice(0, 300)}`
         );
       }
 
@@ -264,19 +250,21 @@ function evaluateDropFallback(item, prevState, nowMs) {
 
   const hasPrice = typeof item.price_mxn === "number" && item.price_mxn > 0;
   const withinMsrp = !item.msrp_mxn || (hasPrice && item.price_mxn <= item.msrp_mxn);
-  const eligible = Boolean(hasPrice && item.sold_by_amazon && withinMsrp && !inCooldown);
+  const eligible = Boolean(item.activo !== false && hasPrice && item.sold_by_amazon && withinMsrp && !inCooldown);
 
   return {
     eligible,
-    reason: !hasPrice
-      ? "NO_PRICE"
-      : !item.sold_by_amazon
-        ? "NOT_SOLD_BY_AMAZON"
-        : !withinMsrp
-          ? "ABOVE_MSRP"
-          : inCooldown
-            ? "IN_COOLDOWN"
-            : "ALERT_READY",
+    reason: item.activo === false
+      ? "INACTIVE"
+      : !hasPrice
+        ? "NO_PRICE"
+        : !item.sold_by_amazon
+          ? "NOT_SOLD_BY_AMAZON"
+          : !withinMsrp
+            ? "ABOVE_MSRP"
+            : inCooldown
+              ? "IN_COOLDOWN"
+              : "ALERT_READY",
   };
 }
 
@@ -295,7 +283,7 @@ async function main() {
   if (!oauth.ok && oauth.detail) console.log(`[oauth] Detalle: ${oauth.detail}`);
 
   const { offersByAsin, apiStatus } = await fetchCreatorsOffers(
-    catalog.map((c) => c.asin),
+    catalog.filter((c) => c.activo !== false).map((c) => c.asin),
     oauth.token
   );
   console.log(`[creators-api] Estado: ${apiStatus} | Ofertas recibidas: ${offersByAsin.size}`);
